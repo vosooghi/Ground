@@ -1,38 +1,20 @@
 using Ground.Extensions.DependencyInjection;
-using Ground.Extensions.Translations.Trani.Options;
-using Microsoft.AspNetCore.DataProtection.KeyManagement;
-using System.Text.RegularExpressions;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
-
 builder.Services.AddControllers();
-// Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
 IConfiguration configuration = builder.Configuration;
 
 /// <summary>
-/// Trani translator needs database configs
-/// Database reload time
-/// the Database should be created before.
+/// Add Trani Translator to the service collection.
+/// It will read the configuration from the appsettings.json file and add the TraniTranslator service to the service collection.
+/// The configuration section name is "TraniTranslator".
+/// You can also use the overload that takes an action to configure the options.
 /// </summary>
 builder.Services.AddGroundTraniTranslator(configuration, "TraniTranslator");
-//builder.Services.AddGroundTraniTranslator(c =>
-//{
-//    c.ConnectionString = "Server=.; Initial Catalog=TraniSampleDb; User Id=sa; Password=P@ssw0rd;encrypt=false";
-//    c.AutoCreateSqlTable = true;
-//    c.SchemaName = "dbo";
-//    c.TableName = "TraniTranslations";
-//    c.ReloadDataIntervalInMinuts = 1;
-//    c.DefaultTranslations =
-//    [
-//        new() { Key = "TITLE", Value = "ÚäæÇä", Culture = "fa-IR" },
-//        new() { Key = "TITLE", Value = "Title", Culture = "en-US" },
-//    ];
-//});
 
 var app = builder.Build();
 
