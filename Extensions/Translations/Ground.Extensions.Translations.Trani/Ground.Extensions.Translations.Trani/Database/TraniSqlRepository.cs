@@ -49,10 +49,37 @@ namespace Ground.Extensions.Translations.Trani.Database
 
         }
 
+        private void CreateDatabaseIfNeeded()
+        {
+            try
+            {
+                string databaseName = _configuration.DatabaseName;
+                _logger.LogInformation("Trani Translator tries to create database. Database name is {DatabaseName}", databaseName);
+                string createDatabase = $"IF (NOT EXISTS (SELECT * FROM sys.databases WHERE name = '{databaseName}')) BEGIN CREATE DATABASE [{databaseName}] END";
+
+                SqlConnectionStringBuilder builder = new SqlConnectionStringBuilder(_configuration.ConnectionString);
+                builder.InitialCatalog = "master";
+                using IDbConnection dbConn = new SqlConnection(builder.ConnectionString);
+                {
+                    dbConn.Execute(createDatabase, commandType: CommandType.Text);
+                }
+
+                _logger.LogInformation("Trani Translator created database. Database name is {DatabaseName}", databaseName);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Create database for Trani Translator Failed");
+                throw;
+            }
+        }
+
         private void CreateTableIfNeeded()
         {
             try
             {
+                if (_configuration.AutoCreateDatabase)
+                    CreateDatabaseIfNeeded();
+
                 string table = _configuration.TableName;
                 string schema = _configuration.SchemaName;
 
