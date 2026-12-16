@@ -22,8 +22,8 @@ builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
 
-app.Services.ReceiveEventFromRabbitMqMessageBus(new KeyValuePair<string, string>("SampleApplciatoin", "PersonEvent"));
-app.Services.ReceiveCommandFromRabbitMqMessageBus("PersonCommand");
+await app.Services.ReceiveEventFromRabbitMqMessageBusAsync(new KeyValuePair<string, string>("SampleApplciatoin", "PersonEvent"));
+await app.Services.ReceiveCommandFromRabbitMqMessageBusAsync("PersonCommand");
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
