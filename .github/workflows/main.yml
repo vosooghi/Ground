@@ -1,37 +1,282 @@
+
 name: Publish NuGet
 
 on:
+  push:
+    branches:
+      - release/10.x
+
+  pull_request:
+    branches:
+      - release/10.x
+
   release:
     types: [published]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ground-nuget-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
+    name: Build, Test, Pack and Publish
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-dotnet@v4
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
 
-      - name: Pack
-        run: |          
-          TAG_NAME="${{ github.event.release.tag_name }}"
-          VERSION="${TAG_NAME#v}"
+      - name: Determine package version
+        id: version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
 
-          find . -type f -name "*.sln" | while read solution_file; do          
-              echo "Packing solution: $solution_file"
-              
-              dotnet pack "$solution_file" \
-                -c Release \
-                /p:Version=$VERSION \
-                --output .
-                
+            if [[ ! "$RELEASE_TAG" =~ ^v10\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid release tag: $RELEASE_TAG"
+              exit 1
+            fi
+
+            VERSION="${RELEASE_TAG#v}"
+
+          else
+            VERSION="10.0.0-ci.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          fi
+
+          echo "Package version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Validate release branch
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          git fetch origin \
+            refs/heads/release/10.x:refs/remotes/origin/release/10.x
+
+          if ! git merge-base --is-ancestor \
+            "$GITHUB_SHA" \
+            refs/remotes/origin/release/10.x; then
+
+            echo "Release tag does not belong to release/10.x"
+            exit 1
+          fi
+
+          echo "Release branch validation passed."
+
+      - name: Restore
+        shell: bash
+        run: |
+          mapfile -d '' SOLUTIONS < <(
+            find . -type f -name "*.sln" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              -print0
+          )
+
+          if [[ ${#SOLUTIONS[@]} -eq 0 ]]; then
+            echo "No solution files found."
+            exit 1
+          fi
+
+          for solution in "${SOLUTIONS[@]}"; do
+            echo "Restoring: $solution"
+            dotnet restore "$solution"
           done
 
-      - name: Push
+      - name: Build
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
         run: |
-          dotnet nuget push **/*.nupkg \
-            --api-key ${{ secrets.NUGET_API_KEY }} \
-            --source https://api.nuget.org/v3/index.json
+          mapfile -d '' SOLUTIONS < <(
+            find . -type f -name "*.sln" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              -print0
+          )
+
+          for solution in "${SOLUTIONS[@]}"; do
+            echo "Building: $solution"
+
+            dotnet build "$solution" \
+              --configuration Release \
+              --no-restore \
+              -p:Version="$PACKAGE_VERSION"
+          done
+
+      - name: Test
+        shell: bash
+        run: |
+          mapfile -d '' SOLUTIONS < <(
+            find . -type f -name "*.sln" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              -print0
+          )
+
+          for solution in "${SOLUTIONS[@]}"; do
+            echo "Testing: $solution"
+
+            dotnet test "$solution" \
+              --configuration Release \
+              --no-build \
+              --no-restore
+          done
+
+      - name: Pack NuGet packages
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+
+          PACKED_PROJECT_COUNT=0
+
+          while IFS= read -r -d '' project; do
+
+            IS_PACKABLE=$(
+              dotnet msbuild "$project" \
+                -getProperty:IsPackable \
+                -nologo | tail -n 1 | xargs
+            )
+
+            if [[ "$IS_PACKABLE" != "true" ]]; then
+              echo "Skipping non-packable project: $project"
+              continue
+            fi
+
+            echo "Packing: $project"
+
+            dotnet pack "$project" \
+              --configuration Release \
+              -p:Version="$PACKAGE_VERSION" \
+              --output "$GITHUB_WORKSPACE/artifacts"
+
+            PACKED_PROJECT_COUNT=$((PACKED_PROJECT_COUNT + 1))
+
+          done < <(
+            find . -type f -name "*.csproj" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              -print0
+          )
+
+          if [[ "$PACKED_PROJECT_COUNT" -eq 0 ]]; then
+            echo "No packable projects found."
+            exit 1
+          fi
+
+          echo "Packed projects: $PACKED_PROJECT_COUNT"
+
+      - name: Validate NuGet packages
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          PACKAGES=(artifacts/*.nupkg)
+
+          if [[ ${#PACKAGES[@]} -eq 0 ]]; then
+            echo "No NuGet packages were generated."
+            exit 1
+          fi
+
+          python3 - "$PACKAGE_VERSION" "${PACKAGES[@]}" <<'PY'
+          import sys
+          import zipfile
+          import xml.etree.ElementTree as ET
+
+          expected_version = sys.argv[1]
+          packages = sys.argv[2:]
+          seen_ids = set()
+
+          for package in packages:
+              with zipfile.ZipFile(package) as archive:
+                  nuspecs = [
+                      name for name in archive.namelist()
+                      if name.lower().endswith(".nuspec")
+                  ]
+
+                  if len(nuspecs) != 1:
+                      raise SystemExit(
+                          f"Invalid package structure: {package}"
+                      )
+
+                  root = ET.fromstring(archive.read(nuspecs[0]))
+
+                  metadata = next(
+                      item for item in root.iter()
+                      if item.tag.split("}")[-1] == "metadata"
+                  )
+
+                  values = {
+                      item.tag.split("}")[-1]: item.text
+                      for item in metadata
+                  }
+
+                  package_id = values.get("id")
+                  version = values.get("version")
+
+                  if version != expected_version:
+                      raise SystemExit(
+                          f"Version mismatch: {package_id} "
+                          f"has {version}, expected {expected_version}"
+                      )
+
+                  if package_id in seen_ids:
+                      raise SystemExit(
+                          f"Duplicate package ID: {package_id}"
+                      )
+
+                  seen_ids.add(package_id)
+
+                  print(f"Validated: {package_id} {version}")
+
+          print(f"\nTotal validated packages: {len(packages)}")
+          PY
+
+      - name: Upload NuGet artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ground-nuget-${{ steps.version.outputs.version }}
+          path: artifacts/*.nupkg
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish to NuGet.org
+        if: github.event_name == 'release'
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        shell: bash
+        run: |
+          if [[ -z "$NUGET_API_KEY" ]]; then
+            echo "NUGET_API_KEY is missing."
+            exit 1
+          fi
+
+          shopt -s nullglob
+          PACKAGES=(artifacts/*.nupkg)
+
+          for package in "${PACKAGES[@]}"; do
+
+            echo "Publishing: $package"
+
+            dotnet nuget push "$package" \
+              --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json \
+              --skip-duplicate
+
+          done
