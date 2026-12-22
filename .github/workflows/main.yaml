@@ -302,24 +302,24 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish to NuGet.org
+      - name: Report validation-only package results
+        if: github.event_name != 'release'
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          python3 .github/scripts/publish-nuget-packages.py \
+            --artifacts-dir artifacts \
+            --expected-version "$PACKAGE_VERSION" \
+            --dry-run
+
+      - name: Publish packages and report outcomes
         if: github.event_name == 'release'
         env:
           NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
         shell: bash
         run: |
-          if [[ -z "$NUGET_API_KEY" ]]; then
-            echo "NUGET_API_KEY is missing."
-            exit 1
-          fi
-
-          shopt -s nullglob
-          PACKAGES=(artifacts/*.nupkg)
-
-          for package in "${PACKAGES[@]}"; do
-            echo "Publishing: $package"
-            dotnet nuget push "$package" \
-              --api-key "$NUGET_API_KEY" \
-              --source https://api.nuget.org/v3/index.json \
-              --skip-duplicate
-          done
+          python3 .github/scripts/publish-nuget-packages.py \
+            --artifacts-dir artifacts \
+            --expected-version "$PACKAGE_VERSION"
