@@ -1,0 +1,325 @@
+name: Publish NuGet
+
+on:
+  push:
+    branches:
+      - release/10.x
+
+  pull_request:
+    branches:
+      - release/10.x
+
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ground-nuget-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, Test, Pack and Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Determine package version
+        id: version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v10\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid release tag: $RELEASE_TAG"
+              exit 1
+            fi
+
+            VERSION="${RELEASE_TAG#v}"
+          else
+            VERSION="10.0.0-ci.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          fi
+
+          echo "Package version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Validate release branch
+        if: github.event_name == 'release'
+        shell: bash
+        run: |
+          git fetch origin \
+            "+refs/heads/release/10.x:refs/remotes/origin/release/10.x"
+
+          if ! git merge-base --is-ancestor \
+            "$GITHUB_SHA" \
+            refs/remotes/origin/release/10.x; then
+            echo "Release tag does not point to a commit in release/10.x history."
+            exit 1
+          fi
+
+          echo "Release branch validation passed."
+
+      - name: Find solutions
+        id: solutions
+        shell: bash
+        run: |
+          mapfile -d '' SOLUTIONS < <(
+            find . -type f -name "*.sln" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              -print0
+          )
+
+          if [[ ${#SOLUTIONS[@]} -eq 0 ]]; then
+            echo "No solution files found."
+            exit 1
+          fi
+
+          printf 'Found %s solution(s):\n' "${#SOLUTIONS[@]}"
+          printf ' - %s\n' "${SOLUTIONS[@]}"
+
+      - name: Restore
+        shell: bash
+        run: |
+          while IFS= read -r -d '' solution; do
+            echo "Restoring: $solution"
+            dotnet restore "$solution"
+          done < <(
+            find . -type f -name "*.sln" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              -print0
+          )
+
+      - name: Build
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          while IFS= read -r -d '' solution; do
+            echo "Building: $solution"
+            dotnet build "$solution" \
+              --configuration Release \
+              --no-restore \
+              -p:Version="$PACKAGE_VERSION" \
+              -p:ContinuousIntegrationBuild=true
+          done < <(
+            find . -type f -name "*.sln" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              -print0
+          )
+
+      - name: Test
+        shell: bash
+        run: |
+          while IFS= read -r -d '' solution; do
+            echo "Testing: $solution"
+            dotnet test "$solution" \
+              --configuration Release \
+              --no-build \
+              --no-restore \
+              --logger "console;verbosity=normal"
+          done < <(
+            find . -type f -name "*.sln" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              -print0
+          )
+
+      - name: Pack publishable projects
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          ARTIFACTS_DIR="$GITHUB_WORKSPACE/artifacts"
+          mkdir -p "$ARTIFACTS_DIR"
+
+          PACKED_PROJECT_COUNT=0
+
+          while IFS= read -r -d '' project; do
+            IS_PACKABLE=$(
+              dotnet msbuild "$project" \
+                -getProperty:IsPackable \
+                -nologo | tail -n 1 | tr -d '\r' | xargs
+            )
+
+            if [[ -z "$IS_PACKABLE" ]]; then
+              echo "Could not determine IsPackable for: $project"
+              exit 1
+            fi
+
+            if [[ "${IS_PACKABLE,,}" != "true" ]]; then
+              echo "Skipping non-packable project: $project"
+              continue
+            fi
+
+            echo "Packing: $project"
+            dotnet pack "$project" \
+              --configuration Release \
+              -p:Version="$PACKAGE_VERSION" \
+              -p:ContinuousIntegrationBuild=true \
+              --output "$ARTIFACTS_DIR"
+
+            PACKED_PROJECT_COUNT=$((PACKED_PROJECT_COUNT + 1))
+          done < <(
+            find . -type f -name "*.csproj" \
+              ! -path "*/obj/*" \
+              ! -path "*/bin/*" \
+              ! -path "./artifacts/*" \
+              -print0
+          )
+
+          if [[ "$PACKED_PROJECT_COUNT" -eq 0 ]]; then
+            echo "No projects have IsPackable=true."
+            exit 1
+          fi
+
+          echo "Packed projects: $PACKED_PROJECT_COUNT"
+          echo "PACKED_PROJECT_COUNT=$PACKED_PROJECT_COUNT" >> "$GITHUB_ENV"
+
+      - name: Validate NuGet packages
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          PACKAGES=(artifacts/*.nupkg)
+
+          if [[ ${#PACKAGES[@]} -eq 0 ]]; then
+            echo "No NuGet packages were generated."
+            exit 1
+          fi
+
+          if [[ ${#PACKAGES[@]} -ne "$PACKED_PROJECT_COUNT" ]]; then
+            echo "Mismatch: packed $PACKED_PROJECT_COUNT projects but found ${#PACKAGES[@]} packages."
+            exit 1
+          fi
+
+          python3 - "$PACKAGE_VERSION" "${PACKAGES[@]}" <<'PY'
+          import sys
+          import zipfile
+          import xml.etree.ElementTree as ET
+
+          expected_version = sys.argv[1]
+          packages = sys.argv[2:]
+          seen_ids = set()
+
+          for package in packages:
+              with zipfile.ZipFile(package) as archive:
+                  corrupt_entry = archive.testzip()
+                  if corrupt_entry:
+                      raise SystemExit(
+                          f"Corrupt archive entry in {package}: {corrupt_entry}"
+                      )
+
+                  names = set(archive.namelist())
+                  required_assets = {"README.md", "Icon.png"}
+                  missing_assets = required_assets - names
+                  if missing_assets:
+                      raise SystemExit(
+                          f"Missing package assets in {package}: "
+                          f"{', '.join(sorted(missing_assets))}"
+                      )
+
+                  nuspecs = [
+                      name for name in names
+                      if name.lower().endswith(".nuspec")
+                  ]
+                  if len(nuspecs) != 1:
+                      raise SystemExit(
+                          f"Expected one .nuspec in {package}, found {len(nuspecs)}"
+                      )
+
+                  root = ET.fromstring(archive.read(nuspecs[0]))
+                  metadata = next(
+                      element for element in root.iter()
+                      if element.tag.split("}")[-1] == "metadata"
+                  )
+
+                  values = {
+                      element.tag.split("}")[-1]: element.text
+                      for element in metadata
+                  }
+
+                  package_id = values.get("id")
+                  version = values.get("version")
+
+                  if not package_id:
+                      raise SystemExit(f"Package ID missing in {package}")
+
+                  if version != expected_version:
+                      raise SystemExit(
+                          f"Version mismatch: {package_id} has {version}; "
+                          f"expected {expected_version}"
+                      )
+
+                  if package_id in seen_ids:
+                      raise SystemExit(f"Duplicate package ID: {package_id}")
+
+                  seen_ids.add(package_id)
+                  print(f"Validated: {package_id} {version}")
+
+          print(f"\nSuccessfully validated {len(packages)} package(s).")
+          PY
+
+          {
+            echo "## NuGet packages prepared"
+            echo
+            for package in "${PACKAGES[@]}"; do
+              echo "- \`$(basename "$package")\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Validate internal Ground package dependencies
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          python3 .github/scripts/validate-internal-nuget-dependencies.py \
+            --artifacts-dir artifacts \
+            --expected-version "$PACKAGE_VERSION" \
+            --internal-prefix "Ground."
+
+      - name: Upload NuGet artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ground-nuget-${{ steps.version.outputs.version }}
+          path: artifacts/*.nupkg
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Report validation-only package results
+        if: github.event_name != 'release'
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          python3 .github/scripts/publish-nuget-packages.py \
+            --artifacts-dir artifacts \
+            --expected-version "$PACKAGE_VERSION" \
+            --dry-run
+
+      - name: Publish packages and report outcomes
+        if: github.event_name == 'release'
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          python3 .github/scripts/publish-nuget-packages.py \
+            --artifacts-dir artifacts \
+            --expected-version "$PACKAGE_VERSION"

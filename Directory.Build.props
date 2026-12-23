@@ -1,19 +1,32 @@
 <Project>
 	<PropertyGroup>
+		<!-- Package defaults -->
+		<IsPackable Condition="'$(IsPackable)' == ''">false</IsPackable>
+
+		<!-- Common NuGet metadata -->
 		<Authors>Abbas Vosoughi</Authors>
-		<Title>$(AssemblyName)</Title>
+		<Title>$(MSBuildProjectName)</Title>
 		<PackageProjectUrl>https://github.com/vosooghi/Ground</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/vosooghi/Ground</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
+
+		<!-- License and package assets -->
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageIcon>Icon.png</PackageIcon>
+		<PackageReadmeFile>README.md</PackageReadmeFile>
+
+		<!-- Common build settings -->
 		<ImplicitUsings>enable</ImplicitUsings>
-		<PackageReadmeFile>README.md</PackageReadmeFile>		
 	</PropertyGroup>
 
 	<ItemGroup>
-		<None Include="$(MSBuildThisFileDirectory)Icon.png" Pack="true" PackagePath="" />
-		<None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="" />
-	</ItemGroup>
+		<!-- Include shared assets in every NuGet package -->
+		<None Include="$(MSBuildThisFileDirectory)Icon.png"
+              Pack="true"
+              PackagePath="" />
 
+		<None Include="$(MSBuildThisFileDirectory)README.md"
+              Pack="true"
+              PackagePath="" />
+	</ItemGroup>
 </Project>
