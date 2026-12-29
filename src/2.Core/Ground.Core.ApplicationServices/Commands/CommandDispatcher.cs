@@ -28,22 +28,34 @@ namespace Ground.Core.ApplicationServices.Commands
         #endregion
 
         #region Send Commands
+        /// <summary>
+        /// Routes a command to its registered handler and returns the handler's result. Logs the routing and the
+        /// processing time.
+        /// </summary>
+        /// <typeparam name="TCommand">The type of the command to send.</typeparam>
+        /// <param name="command">The command to route to its handler.</param>
+        /// <returns>A task that represents the asynchronous operation. The task result contains the <see cref="CommandResult"/>
+        /// produced by the handler.</returns>
         public async Task<CommandResult> Send<TCommand>(TCommand command) where TCommand : class, ICommand
         {
             _stopwatch.Start();
             try
             {
                 _logger.LogDebug("Routing command of type {CommandType} With value {Command}  Start at {StartDateTime}", command.GetType(), command, DateTime.Now);
-                var handler = _serviceProvider.GetRequiredService<ICommandHandler<TCommand>>();
+                ICommandHandler<TCommand> handler;
+
+                try
+                {
+                    handler = _serviceProvider.GetRequiredService<ICommandHandler<TCommand>>();
+                }
+                catch (InvalidOperationException ex)
+                {
+                    _logger.LogError(ex, "There is not suitable handler for {CommandType} Routing failed at {StartDateTime}.", command.GetType(), DateTime.Now);
+                    throw;
+                }
 
                 return await handler.Handle(command);
-
-            }
-            catch (InvalidOperationException ex)
-            {
-                _logger.LogError(ex, "There is not suitable handler for {CommandType} Routing failed at {StartDateTime}.", command.GetType(), DateTime.Now);
-                throw;
-            }
+            }            
             finally
             {
                 _stopwatch.Stop();
@@ -52,19 +64,34 @@ namespace Ground.Core.ApplicationServices.Commands
 
         }
 
+        /// <summary>
+        /// Routes a command to its registered handler and returns the handler's result. Logs the routing and the
+        /// processing time.
+        /// </summary>
+        /// <typeparam name="TCommand">The type of the command to send.</typeparam>
+        /// <typeparam name="TData">The type of the data returned in the command result.</typeparam>
+        /// <param name="command">The command to route to its handler.</param>
+        /// <returns>A task that represents the asynchronous operation. The task result contains the <see
+        /// cref="CommandResult{TData}"/> produced by the handler.</returns>
         public async Task<CommandResult<TData>> Send<TCommand, TData>(TCommand command) where TCommand : class, ICommand<TData>
         {
             _stopwatch.Start();
             try
             {
                 _logger.LogDebug("Routing command of type {CommandType} With value {Command}  Start at {StartDateTime}", command.GetType(), command, DateTime.Now);
-                var handler = _serviceProvider.GetRequiredService<ICommandHandler<TCommand, TData>>();
+                ICommandHandler<TCommand, TData> handler;
+
+                try
+                {
+                    handler = _serviceProvider.GetRequiredService<ICommandHandler<TCommand, TData>>();
+                }
+                catch (InvalidOperationException ex)
+                {
+                    _logger.LogError(ex, "There is not suitable handler for {CommandType} Routing failed at {StartDateTime}.", command.GetType(), DateTime.Now);
+                    throw;
+                }
+
                 return await handler.Handle(command);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "There is not suitable handler for {CommandType} Routing failed at {StartDateTime}.", command.GetType(), DateTime.Now);
-                throw;
             }
             finally
             {
