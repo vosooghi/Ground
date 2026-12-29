@@ -20,8 +20,10 @@ namespace Ground.Samples.Endpoints.WebApi
         /// <returns></returns>
         public static WebApplication ConfigureServices(this WebApplicationBuilder builder)
         {
-            string conn = "Server=.; Initial Catalog=GroundSample; User Id=sa; Password=P@ssw0rd;encrypt=false";
-           
+            var configuration = builder.Configuration.AddUserSecrets<Program>().Build();
+            
+            string? conn = configuration.GetConnectionString("CommandDb_ConnectionString") ?? throw new InvalidOperationException("Connection string 'CommandDb_ConnectionString' not found.");
+
             builder.Services.AddGroundTraniTranslator(c =>
             {
                 c.ConnectionString = conn;
@@ -34,10 +36,7 @@ namespace Ground.Samples.Endpoints.WebApi
             // Required for auditing (provides UserIdOrDefault(), IP, agent, etc.). True = Fake user info.
             builder.Services.AddGroundWebUserInfoService(builder.Configuration,true);
 
-            builder.Services.AddGroundAutoMapperProfiles(option =>
-            {
-                option.AssmblyNamesForLoadProfiles = "Ground.Samples";
-            });            
+            builder.Services.AddGroundAutoMapperProfiles(configuration, "AutoMapper");            
 
             builder.Services.AddGroundNewtonSoftSerializer();
 
