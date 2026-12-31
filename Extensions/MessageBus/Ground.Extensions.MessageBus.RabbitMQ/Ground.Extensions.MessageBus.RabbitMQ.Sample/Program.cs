@@ -22,6 +22,7 @@ builder.Services.AddSwaggerGen();
 
 var app = builder.Build();
 
+await app.Services.InitializeRabbitMqPublisherAsync();
 await app.Services.ReceiveEventFromRabbitMqMessageBusAsync(new KeyValuePair<string, string>("SampleApplciatoin", "PersonEvent"));
 await app.Services.ReceiveCommandFromRabbitMqMessageBusAsync("PersonCommand");
 
